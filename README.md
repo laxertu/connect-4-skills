@@ -40,9 +40,21 @@ and run `python` commands, i.e. the skills' scripts, without asking, also in hea
 shell commands or writing files, asks first (interactive) or is refused (headless). It all runs in the container, as
 a non-root user, and sees only the skills folder.
 
-**Free tier:** an API key on the free tier allows a few requests per minute (5 for `gemini-3-flash-preview` at the time
-of writing), and every step of the agent is a request. Games are slowed down, not stopped: Gemini CLI waits and
-retries. A popular model may also answer `503 high demand` for a while: try another one with `GEMINI_MODEL`.
+**Free tier:** every step of the agent is a request, and a free-tier API key has two limits per model (at the time of
+writing, for flash models):
+
+- **5 requests per minute.** Games are slowed down, not stopped: Gemini CLI waits and retries.
+- **20 requests per day**, reset at midnight Pacific time. A game takes roughly 15 to 25 requests, so count on about one
+  game a day per model. When the day's quota is gone, Gemini CLI stops with `You have exhausted your daily quota on
+  this model`. Pro models have no free quota at all. Enabling billing on the key in Google AI Studio lifts these limits.
+
+A popular model may also answer `503 high demand` for a while: try another one with `GEMINI_MODEL`.
+
+**Choosing `GEMINI_MODEL`:** with an API key, Gemini CLI 0.71 silently replaces most flash models (`gemini-3.5-flash`,
+the `flash` alias, ...) with the newest one, `gemini-3.8-flash`, so those spend `gemini-3.8-flash`'s quota whatever
+you set. `gemini-3-flash-preview`, the default here, is exempt and is used as given, like models the CLI doesn't know
+as flash (e.g. `gemini-3.7-flash`). To know whether a model answers and has quota left, one request is enough: see
+[Check a model](#check-a-model).
 
 **Settings** (`docker/settings.json`): Gemini API key authentication, no usage statistics, no auto-update. Gemini CLI
 is pinned to a version: `docker compose build --build-arg GEMINI_CLI_VERSION=x.y.z` changes it.
@@ -50,9 +62,28 @@ is pinned to a version: `docker compose build --build-arg GEMINI_CLI_VERSION=x.y
 | Variable | Default | |
 |---|---|---|
 | `GEMINI_API_KEY` | | required |
-| `GEMINI_MODEL` | `gemini-3-flash-preview` | Gemini CLI's own default, `gemini-2.5-pro`, isn't available to new API keys |
+| `GEMINI_MODEL` | `gemini-3-flash-preview` | Gemini CLI's own default, `gemini-2.5-pro`, isn't available to new API keys; see *Choosing `GEMINI_MODEL`* |
 | `C4_URL` | `http://host.docker.internal:8000` | the server, as the container reaches it |
 | `C4_PUBLIC_URL` | `C4_URL`, or `http://localhost:8000` | the server in your browser, for game links |
+
+### Check a model
+
+One request, from inside the container (the key isn't printed). It answers `OK`, or the API's error: `429` for no
+quota left, `503` for a model too busy right now:
+
+```sh
+docker compose run --rm -T --entrypoint python gemini -c '
+import json, os, sys, urllib.request, urllib.error
+model, key = sys.argv[1], os.environ["GEMINI_API_KEY"]
+url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+body = json.dumps({"contents": [{"parts": [{"text": "Say ok"}]}]}).encode()
+try:
+    urllib.request.urlopen(urllib.request.Request(url, body, {"Content-Type": "application/json"}), timeout=60)
+    print(model, "OK")
+except urllib.error.HTTPError as e:
+    print(model, e.code, json.loads(e.read())["error"]["message"][:150])
+' gemini-3-flash-preview
+```
 
 ## Install in Gemini CLI
 
