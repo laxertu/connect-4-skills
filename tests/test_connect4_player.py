@@ -37,8 +37,9 @@ def test_win_and_block():
         . . . . . . Y
         R R R . . . Y
     """)
-    assert hints(s) == ["WIN NOW: play column 3 (completes four red)",
-                        "MUST BLOCK: the opponent wins next turn with yellow at column(s) [6]"]
+    assert hints(s) == ["WIN NOW: play column 3 (completes four red)"]  # winning makes the rest irrelevant
+    s["board"][5][2] = 2  # R R Y _: no win any more
+    assert hints(s) == ["MUST BLOCK: the opponent wins next turn with yellow at column(s) [6]"]
 
 
 def test_avoid_giving_the_cell_above():
@@ -84,3 +85,46 @@ def test_render_marks_the_last_disc_and_the_result():
     text = c4.render(s, SEAT)
     assert "  R . . y" in text
     assert "GAME OVER: bob won." in text
+
+
+EMPTY_ABOVE = ". . . . . . .\n" * 5
+
+
+def test_prevent_an_open_pair_from_becoming_an_open_three():
+    # Y Y on the bottom row with room on both sides: unless red caps one end, yellow makes _ Y Y Y _ and wins
+    s = state(EMPTY_ABOVE + ". . Y Y . . .")
+    assert hints(s) == ["PREVENT A DOUBLE THREAT: play one of columns [1, 4]. Any other move lets the opponent set up "
+                        "two threats at once, and you can block only one (e.g. after column 0, a reply at column 4 "
+                        "gives them two winning columns)"]
+
+
+def test_create_a_double_threat():
+    s = state(EMPTY_ABOVE + ". R R . . . Y")
+    assert hints(s) == ["DOUBLE THREAT: play column 3: it leaves you two winning columns for your next turn (red), "
+                        "and the opponent can block only one"]
+
+
+def test_dual_colors_double_threats_depend_on_the_colors_drawn():
+    me = {**ME, "colors": [1, 3], "next_color": 1}
+    them = {**THEM, "colors": [2, 4], "next_color": 2}
+    s = state(EMPTY_ABOVE + ". . Y Y . . .", current_color=3, me=me, them=them)
+    assert c4.analyse(s, me)[0].endswith("gives them two winning columns if they draw yellow)")
+    # Their reply is green: it can't extend the yellow pair
+    s["players"][1] = {**them, "next_color": 4}
+    assert c4.analyse(s, me) == []
+
+
+def test_render_describes_the_winning_line():
+    s = state("""
+        . . . . . . .
+        . . . . . . .
+        . . . . . . .
+        . . . . . . .
+        . . Y Y Y Y .
+        . . R R R Y .
+    """, status="won", winner_id="them", winning_cells=[{"column": c, "row": 4} for c in (2, 3, 4, 5)])
+    assert ("Winning line: four yellow, horizontal: column 2 row 2, column 3 row 2, column 4 row 2, column 5 row 2 "
+            "(rows counted from the bottom, from 1).") in c4.render(s, SEAT)
+    s["winning_cells"] = [{"column": c, "row": 5 - c} for c in range(4)]
+    assert "diagonal, rising to the right: column 0 row 1, column 1 row 2" in c4.describe_line(s)
+

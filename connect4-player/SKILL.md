@@ -68,19 +68,30 @@ If the user asks you to stop, run `python scripts/c4.py abandon`: it gives the g
 
 ## Choosing a move
 
-The hint lines are computed exactly. Follow them in this order:
+The hint lines are computed exactly, looking at most two moves ahead (yours, then the opponent's reply). Follow them in
+this order:
 
 1. `WIN NOW`: play that column.
 2. `MUST BLOCK`: play that column, or one of them. If there are two, you can't stop both: still block one.
-3. Never play a column listed in `AVOID` unless every legal column is listed there or you are blocking or winning.
+3. `DOUBLE THREAT`: play that column. It leaves you two ways to win next turn, and the opponent can block only one.
+4. `PREVENT A DOUBLE THREAT`: play one of the columns it lists. Any other move lets the opponent set up two threats
+   at once, which is how most games are lost: by the time `MUST BLOCK` shows two columns, it's too late.
+5. `DOUBLE THREAT COMING`: no move prevents it. Block the opponent's strongest line and hope for a mistake.
+6. Never play a column listed in `AVOID` unless every legal column is listed there or you are blocking or winning.
 
-Then think about position:
+Then think about position, to steer towards your double threats and away from theirs before the hints can see them:
 
 - Prefer central columns: they belong to the most possible lines.
+- **Open twos and threes are dangerous**: two or three of a color in a row with empty, reachable cells on both sides
+  (`. Y Y .`) can become two threats in one move. Cap one end of the opponent's early, and build your own.
+- **Shared cells**: a cell that would complete two of the opponent's lines at once is worth taking before they do.
 - Build lines of your color with empty cells you can reach, and aim for two threats at once: the opponent can only
-  block one.
+  block one. Two threats stacked in the same column (one cell right above the other) also can't both be stopped.
 - Watch the cell right above each threat: a threat is only playable once the cell below it is filled.
-- In dual colors, a line only counts in one color. Threats in your color you'll drop next turn are worth the most.
+- In dual colors, a line only counts in one color. Threats in your color you'll drop next turn are worth the most;
+  the hints already use the colors drawn so far.
+
+When the game is over, the output names the winning line: report that, don't read it off the board.
 
 Before you move, check the column is not full (its top cell must be `.`). If the server answers with an error
 (`not your turn`, `column is full`), run `show` and choose again.
