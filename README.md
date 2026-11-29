@@ -113,3 +113,7 @@ command prints the board as text with exact tactical hints, looking up to two mo
 ```sh
 uv run pytest
 ```
+
+## License
+
+[MIT](LICENSE)
