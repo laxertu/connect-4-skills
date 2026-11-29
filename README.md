@@ -14,15 +14,21 @@ The image has Gemini CLI and the skills of this repository. You need a
 (`docker compose up -d` in connect4-api, port 8000).
 
 ```sh
-cp .env.example .env        # then set GEMINI_API_KEY, and optionally GEMINI_MODEL, C4_URL
-docker compose build
-docker compose run --rm gemini
+make install                # builds the image; creates .env: set GEMINI_API_KEY in it
+make play                   # Gemini plays the hard computer with dual colors; chat with it meanwhile
+make uninstall              # removes the image and containers (keeps .env)
 ```
 
-Then ask, e.g. *"play Connect 4 against the hard computer, with dual colors"*, and watch the game in the web client:
-Gemini gives you the link. For a one-shot, headless game:
+`make play` takes options: `LEVEL=easy|medium|hard`, `MODS=` (empty) for classic rules, `HEADLESS=1` for a one-shot
+game without chat, or `PROMPT="..."` for your own request. It checks first that the API key is set and the server is
+reachable. Gemini gives you the link to watch the game in the web client. `make help` lists all of this.
+
+Without make:
 
 ```sh
+cp .env.example .env        # then set GEMINI_API_KEY, and optionally GEMINI_MODEL, C4_URL
+docker compose build
+docker compose run --rm gemini                     # then ask, e.g. "play Connect 4 against the hard computer"
 docker compose run --rm gemini -p "Play a game of Connect 4 against the hard computer and tell me the result"
 ```
 
