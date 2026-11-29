@@ -3,6 +3,8 @@ name = "connect-4-skills"
 version = "0.1.0"
 description = "Agent skills to play Connect 4"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = []
 
 [dependency-groups]
