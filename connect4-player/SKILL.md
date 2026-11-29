@@ -6,7 +6,8 @@ description: Play Connect 4 against a human or the computer on a connect4-api se
 # Playing Connect 4
 
 You play through `scripts/c4.py` in this skill's directory, a command line client for the Connect 4 API. It needs
-only Python 3.10+. Every command prints the board as text together with tactical hints, so always run a command
+only Python 3.10+. Commands below write it `scripts/c4.py`: run it by its full path (the folder of this SKILL.md, then
+`scripts/c4.py`), since your shell may start elsewhere. Every command prints the board as text together with tactical hints, so always run a command
 to see the current state: never assume it.
 
 The server is `$C4_URL`, `http://localhost:8000` by default: a [connect4-api](https://github.com/laxertu/connect4-api)
@@ -25,11 +26,14 @@ Joining saves your seat (session id and secret token), so later commands need no
 
 ## Game loop
 
-1. `python scripts/c4.py wait`: blocks until it's your turn or the game is over. Exit code 2 means it timed out
-   while the opponent is thinking: just run it again.
+1. If you haven't moved yet, `python scripts/c4.py wait`: it blocks until it's your turn (you may move first).
 2. Read the board and the hint lines, choose a column (see *Choosing a move*).
-3. `python scripts/c4.py move <column>`: it prints the board after your move.
-4. Repeat from 1 until the output says `GAME OVER`. Then tell the user the result in one line.
+3. `python scripts/c4.py move <column>`: it drops your disc, waits for the opponent's reply and prints the board when
+   it's your turn again, so you don't need `wait` between moves.
+4. Repeat from 2 until the output says `GAME OVER`. Then tell the user the result in one line.
+
+Exit code 2 from `wait` or `move` means the opponent is taking long: run `python scripts/c4.py wait` and go on.
+Use one command per turn: requests to you may be rate limited.
 
 Give the user a short running commentary (your move and why, in one sentence), not the full board every turn.
 If the user asks you to stop, run `python scripts/c4.py abandon`: it gives the game to the opponent.

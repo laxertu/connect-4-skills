@@ -8,10 +8,10 @@ tactical facts an agent needs to choose a move. Standard library only.
     c4.py join SESSION_ID [--name NAME]       take a seat; the token is saved for the next commands
     c4.py wait [--timeout SECONDS]            block until it's your turn or the game is over
     c4.py show                                current state
-    c4.py move COLUMN                         drop a disc
+    c4.py move COLUMN [--no-wait]             drop a disc, then wait for your next turn
     c4.py abandon                             give up
 
-The server is $C4_URL (default http://localhost:8000). The seat (session id and token) is saved in $C4_STATE
+The server is $C4_URL (default http://localhost:8000); links for people use $C4_PUBLIC_URL (default $C4_URL). The seat (session id and token) is saved in $C4_STATE
 (default ~/.cache/connect4-skill/seat.json); --session and --token override it.
 
 Exit codes: 0 ok, 1 error (message on stderr), 2 `wait` timed out (run it again).
@@ -28,6 +28,8 @@ import urllib.request
 from pathlib import Path
 
 URL = os.environ.get("C4_URL", "http://localhost:8000").rstrip("/")
+PUBLIC_URL = os.environ.get("C4_PUBLIC_URL", URL).rstrip("/")
+"""Where people open the web client: differs from URL when this runs in a container."""
 STATE = Path(os.environ.get("C4_STATE", Path.home() / ".cache" / "connect4-skill" / "seat.json"))
 SYMBOLS = {0: ".", 1: "R", 2: "Y", 3: "P", 4: "G"}
 NAMES = {1: "red", 2: "yellow", 3: "purple", 4: "green"}
@@ -193,7 +195,7 @@ def cmd_create(args) -> None:
     body = {"name": args.name, "mods": args.mods, "columns": args.columns, "rows": args.rows}
     session = api("POST", "/sessions", {k: v for k, v in body.items() if v is not None})
     sid = session["id"]
-    print(f"Created session {sid} (watch it at {URL}/#/session/{sid})")
+    print(f"Created session {sid} (watch it at {PUBLIC_URL}/#/session/{sid})")
     if args.join:
         joined = api("POST", f"/sessions/{sid}/players", {"name": args.join})
         save_seat({"session_id": sid, "token": joined["token"], "player_id": joined["player"]["id"]})
@@ -216,8 +218,11 @@ def cmd_show(args) -> None:
 
 
 def cmd_wait(args) -> int:
-    seat = load_seat(args)
-    deadline = time.monotonic() + args.timeout
+    return wait_for_turn(load_seat(args), args.timeout, args.interval)
+
+
+def wait_for_turn(seat: dict, timeout: float, interval: float) -> int:
+    deadline = time.monotonic() + timeout
     while True:
         state = api("GET", f"/sessions/{seat['session_id']}")
         mine = state["status"] == "playing" and state["current_player_id"] == seat.get("player_id")
@@ -226,17 +231,21 @@ def cmd_wait(args) -> int:
             return 0
         if time.monotonic() >= deadline:
             print(render(state, seat))
-            print(f"\nStill not your turn after {args.timeout:g}s: run `wait` again.")
+            print(f"\nStill not your turn after {timeout:g}s: run `wait` again.")
             return 2
-        time.sleep(args.interval)
+        time.sleep(interval)
 
 
-def cmd_move(args) -> None:
+def cmd_move(args) -> int:
     seat = load_seat(args)
     state = api("POST", f"/sessions/{seat['session_id']}/moves", {"column": args.column}, seat.get("token"))
-    print(render(state, seat))
-    if state["status"] == "playing":
-        print("\nNow run `wait` for your next turn.")
+    if args.no_wait or state["status"] != "playing":
+        print(render(state, seat))
+        if state["status"] == "playing":
+            print("\nNow run `wait` for your next turn.")
+        return 0
+    print(f"Played column {args.column}. Waiting for the opponent...\n")
+    return wait_for_turn(seat, args.timeout, args.interval)
 
 
 def cmd_abandon(args) -> None:
@@ -274,8 +283,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--interval", type=float, default=1.0)
     p.set_defaults(func=cmd_wait)
 
-    p = sub.add_parser("move", help="drop a disc")
+    p = sub.add_parser("move", help="drop a disc, then wait for your next turn")
     p.add_argument("column", type=int)
+    p.add_argument("--no-wait", action="store_true", help="return right after the move")
+    p.add_argument("--timeout", type=float, default=300)
+    p.add_argument("--interval", type=float, default=1.0)
     p.set_defaults(func=cmd_move)
 
     sub.add_parser("abandon", help="give up").set_defaults(func=cmd_abandon)

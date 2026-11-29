@@ -1,0 +1,20 @@
+# Gemini CLI with the skills of this repository. Your local skill folders are mounted over the ones in the image:
+# edit a SKILL.md and the next run uses it, no rebuild needed.
+#
+#   docker compose run --rm gemini                     interactive: ask it to play
+#   docker compose run --rm gemini -p "Play ..."       one shot, headless
+services:
+  gemini:
+    build: .
+    image: connect-4-skills
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
+      C4_URL: ${C4_URL:-http://host.docker.internal:8000}
+      C4_PUBLIC_URL: ${C4_PUBLIC_URL:-${C4_URL:-http://localhost:8000}}   # for links shown to you
+    extra_hosts:
+      - host.docker.internal:host-gateway   # a connect4-api server running on your machine
+    volumes:
+      - ./connect4-player:/workspace/.gemini/skills/connect4-player:ro
+    stdin_open: true
+    tty: true
