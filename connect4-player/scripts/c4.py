@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""
+Command line client for the Connect 4 API, made for AI agents: every command prints the board as text, with the
+tactical facts an agent needs to choose a move. Standard library only.
+
+    c4.py list                                 open tables waiting for a player
+    c4.py create [--ai LEVEL] [--mods dual_colors] [--columns N --rows N] [--name NAME]
+    c4.py join SESSION_ID [--name NAME]       take a seat; the token is saved for the next commands
+    c4.py wait [--timeout SECONDS]            block until it's your turn or the game is over
+    c4.py show                                current state
+    c4.py move COLUMN                         drop a disc
+    c4.py abandon                             give up
+
+The server is $C4_URL (default http://localhost:8000). The seat (session id and token) is saved in $C4_STATE
+(default ~/.cache/connect4-skill/seat.json); --session and --token override it.
+
+Exit codes: 0 ok, 1 error (message on stderr), 2 `wait` timed out (run it again).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+URL = os.environ.get("C4_URL", "http://localhost:8000").rstrip("/")
+STATE = Path(os.environ.get("C4_STATE", Path.home() / ".cache" / "connect4-skill" / "seat.json"))
+SYMBOLS = {0: ".", 1: "R", 2: "Y", 3: "P", 4: "G"}
+NAMES = {1: "red", 2: "yellow", 3: "purple", 4: "green"}
+CONNECT = 4
+DIRECTIONS = ((1, 0), (0, 1), (1, 1), (1, -1))
+
+
+class ApiError(Exception):
+    pass
+
+
+def api(method: str, path: str, body: dict | None = None, token: str | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(URL + path, data=data, method=method)
+    request.add_header("Content-Type", "application/json")
+    if token:
+        request.add_header("X-Player-Token", token)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read())
+            message = detail.get("message") or detail.get("detail") or detail
+        except ValueError:
+            message = e.reason
+        raise ApiError(f"{e.code}: {message}") from None
+    except urllib.error.URLError as e:
+        raise ApiError(f"Cannot reach {URL}: {e.reason}") from None
+    return json.loads(raw) if raw else None
+
+
+# Seat persistence
+
+def save_seat(seat: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(seat))
+
+
+def load_seat(args) -> dict:
+    seat = json.loads(STATE.read_text()) if STATE.exists() else {}
+    if args.session:
+        seat["session_id"] = args.session
+    if args.token:
+        seat["token"] = args.token
+    if not seat.get("session_id"):
+        raise ApiError("No seat: run `join` first, or pass --session and --token")
+    return seat
+
+
+# Board analysis. Coordinates are (column, row) with row 0 at the BOTTOM, unlike the API's board (top row first).
+
+class Grid:
+    def __init__(self, board_top_first: list[list[int]]):
+        self.rows = len(board_top_first)
+        self.columns = len(board_top_first[0])
+        self.cells = [[board_top_first[self.rows - 1 - r][c] for r in range(self.rows)] for c in range(self.columns)]
+
+    def at(self, c: int, r: int) -> int:
+        return self.cells[c][r] if 0 <= c < self.columns and 0 <= r < self.rows else -1
+
+    def height(self, c: int) -> int:
+        return next((r for r in range(self.rows) if self.cells[c][r] == 0), self.rows)
+
+    def legal(self) -> list[int]:
+        return [c for c in range(self.columns) if self.height(c) < self.rows]
+
+    def wins_at(self, c: int, r: int, color: int) -> bool:
+        """Would a disc of **color** at (c, r) complete four of that color?"""
+        for dc, dr in DIRECTIONS:
+            count = 1
+            for sign in (1, -1):
+                x, y = c + sign * dc, r + sign * dr
+                while self.at(x, y) == color:
+                    count += 1
+                    x, y = x + sign * dc, y + sign * dr
+            if count >= CONNECT:
+                return True
+        return False
+
+    def winning_columns(self, color: int) -> list[int]:
+        return [c for c in self.legal() if self.wins_at(c, self.height(c), color)]
+
+
+def analyse(state: dict, me: dict | None) -> list[str]:
+    """Hints for the player to move, when it's `me`."""
+    if not me or state["status"] != "playing" or state["current_player_id"] != me["id"]:
+        return []
+    grid = Grid(state["board"])
+    other = next(p for p in state["players"] if p["id"] != me["id"])
+    mine, theirs = state["current_color"], other.get("next_color") or other["colors"][0]
+    lines = []
+    wins = grid.winning_columns(mine)
+    if wins:
+        lines.append(f"WIN NOW: play column {wins[0]} (completes four {NAMES[mine]})")
+    blocks = grid.winning_columns(theirs)
+    if blocks:
+        lines.append(f"MUST BLOCK: the opponent wins next turn with {NAMES[theirs]} at column(s) {blocks}")
+    unsafe = []
+    for c in grid.legal():
+        r = grid.height(c) + 1  # the cell your disc would make playable
+        if r < grid.rows and grid.wins_at(c, r, theirs):
+            unsafe.append(c)
+    if unsafe:
+        lines.append(f"AVOID: playing column(s) {unsafe} lets the opponent win right above with {NAMES[theirs]}")
+    return lines
+
+
+# Output
+
+def render(state: dict, seat: dict | None = None) -> str:
+    me = next((p for p in state["players"] if seat and p["id"] == seat.get("player_id")), None)
+    out = [f"Session {state['id']} \"{state['name']}\"  status: {state['status']}"
+           + (f"  mods: {', '.join(state['mods'])}" if state["mods"] else "")]
+    for p in state["players"]:
+        tag = " (YOU)" if me and p["id"] == me["id"] else ""
+        colors = "/".join(f"{SYMBOLS[c]}={NAMES[c]}" for c in p["colors"])
+        nxt = f", next turn: {NAMES[p['next_color']]}" if len(p["colors"]) > 1 and p.get("next_color") else ""
+        out.append(f"  player {p['disc']}: {p['name']}{tag} [{p['kind']}] colors {colors}{nxt}")
+    last = state.get("last_move")
+    out.append("")
+    out.append("  " + " ".join(str(c % 10) for c in range(state["columns"])))
+    for r, row in enumerate(state["board"]):
+        marks = []
+        for c, cell in enumerate(row):
+            s = SYMBOLS[cell]
+            if last and last["column"] == c and last["row"] == r:
+                s = s.lower()  # the last disc dropped is lowercase
+            marks.append(s)
+        out.append("  " + " ".join(marks))
+    out.append("  (columns numbered at the top; discs fall to the bottom; the last disc is lowercase)")
+    out.append("")
+    status = state["status"]
+    if status == "waiting":
+        out.append("Waiting for an opponent to join.")
+    elif status == "playing":
+        current = next(p for p in state["players"] if p["id"] == state["current_player_id"])
+        who = "YOUR TURN" if me and current["id"] == me["id"] else f"{current['name']} to move"
+        out.append(f"{who}: dropping {NAMES[state['current_color']]} ({SYMBOLS[state['current_color']]}).")
+        out.extend(analyse(state, me))
+    elif status == "draw":
+        out.append("GAME OVER: draw.")
+    else:
+        winner = next(p for p in state["players"] if p["id"] == state["winner_id"])
+        result = "YOU WON" if me and winner["id"] == me["id"] else f"{winner['name']} won"
+        how = " (opponent abandoned)" if state.get("abandoned_by_id") and state["abandoned_by_id"] != winner["id"] else ""
+        out.append(f"GAME OVER: {result}{how}.")
+    return "\n".join(out)
+
+
+# Commands
+
+def cmd_list(args) -> None:
+    sessions = api("GET", "/sessions?status=waiting")
+    if not sessions:
+        print("No tables waiting. Create one with `create`.")
+    for s in sessions:
+        players = ", ".join(p["name"] for p in s["players"]) or "empty"
+        print(f"{s['id']}  \"{s['name']}\"  players: {players}  mods: {', '.join(s['mods']) or 'classic'}")
+
+
+def cmd_create(args) -> None:
+    body = {"name": args.name, "mods": args.mods, "columns": args.columns, "rows": args.rows}
+    session = api("POST", "/sessions", {k: v for k, v in body.items() if v is not None})
+    sid = session["id"]
+    print(f"Created session {sid} (watch it at {URL}/#/session/{sid})")
+    if args.join:
+        joined = api("POST", f"/sessions/{sid}/players", {"name": args.join})
+        save_seat({"session_id": sid, "token": joined["token"], "player_id": joined["player"]["id"]})
+        print(f"Joined as {args.join}, player {joined['player']['disc']}.")
+    if args.ai:
+        api("POST", f"/sessions/{sid}/ai", {"level": args.ai})
+        print(f"Added a computer opponent (level {args.ai}).")
+
+
+def cmd_join(args) -> None:
+    joined = api("POST", f"/sessions/{args.session_id}/players", {"name": args.name})
+    save_seat({"session_id": args.session_id, "token": joined["token"], "player_id": joined["player"]["id"]})
+    print(f"Joined session {args.session_id} as {args.name}, player {joined['player']['disc']}.")
+    print(render(api("GET", f"/sessions/{args.session_id}"), load_seat(args)))
+
+
+def cmd_show(args) -> None:
+    seat = load_seat(args)
+    print(render(api("GET", f"/sessions/{seat['session_id']}"), seat))
+
+
+def cmd_wait(args) -> int:
+    seat = load_seat(args)
+    deadline = time.monotonic() + args.timeout
+    while True:
+        state = api("GET", f"/sessions/{seat['session_id']}")
+        mine = state["status"] == "playing" and state["current_player_id"] == seat.get("player_id")
+        if mine or state["status"] in ("won", "draw"):
+            print(render(state, seat))
+            return 0
+        if time.monotonic() >= deadline:
+            print(render(state, seat))
+            print(f"\nStill not your turn after {args.timeout:g}s: run `wait` again.")
+            return 2
+        time.sleep(args.interval)
+
+
+def cmd_move(args) -> None:
+    seat = load_seat(args)
+    state = api("POST", f"/sessions/{seat['session_id']}/moves", {"column": args.column}, seat.get("token"))
+    print(render(state, seat))
+    if state["status"] == "playing":
+        print("\nNow run `wait` for your next turn.")
+
+
+def cmd_abandon(args) -> None:
+    seat = load_seat(args)
+    state = api("POST", f"/sessions/{seat['session_id']}/abandon", token=seat.get("token"))
+    print(render(state, seat))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--session", help="session id (default: the saved seat)")
+    parser.add_argument("--token", help="player token (default: the saved seat)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("list", help="tables waiting for a player").set_defaults(func=cmd_list)
+
+    p = sub.add_parser("create", help="create a table")
+    p.add_argument("--name", default="Gemini's table")
+    p.add_argument("--mods", nargs="*", help="e.g. dual_colors; none for classic rules")
+    p.add_argument("--columns", type=int)
+    p.add_argument("--rows", type=int)
+    p.add_argument("--join", metavar="NAME", help="also take a seat with this name")
+    p.add_argument("--ai", choices=["easy", "medium", "hard"], help="also seat a computer opponent")
+    p.set_defaults(func=cmd_create)
+
+    p = sub.add_parser("join", help="take a seat")
+    p.add_argument("session_id")
+    p.add_argument("--name", default="Gemini")
+    p.set_defaults(func=cmd_join)
+
+    sub.add_parser("show", help="current state").set_defaults(func=cmd_show)
+
+    p = sub.add_parser("wait", help="block until it's your turn or the game is over")
+    p.add_argument("--timeout", type=float, default=300)
+    p.add_argument("--interval", type=float, default=1.0)
+    p.set_defaults(func=cmd_wait)
+
+    p = sub.add_parser("move", help="drop a disc")
+    p.add_argument("column", type=int)
+    p.set_defaults(func=cmd_move)
+
+    sub.add_parser("abandon", help="give up").set_defaults(func=cmd_abandon)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args) or 0
+    except ApiError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
