@@ -111,7 +111,52 @@ class Grid:
         return False
 
     def winning_columns(self, color: int) -> list[int]:
+        """Columns where dropping **color** now completes four."""
         return [c for c in self.legal() if self.wins_at(c, self.height(c), color)]
+
+    def drop(self, c: int, color: int) -> None:
+        self.cells[c][self.height(c)] = color
+
+    def undo(self, c: int) -> None:
+        self.cells[c][self.height(c) - 1] = 0
+
+
+def creates_double_threat(grid: Grid, column: int, mine: int, theirs: int, my_next: int) -> bool:
+    """
+    After dropping **mine** in **column**, the opponent (dropping **theirs**) can't win at once, and **my_next** wins
+    in two different columns: the opponent can block only one.
+    """
+    grid.drop(column, mine)
+    try:
+        return not grid.winning_columns(theirs) and len(grid.winning_columns(my_next)) >= 2
+    finally:
+        grid.undo(column)
+
+
+def allows_double_threat(grid: Grid, column: int, mine: int, theirs: int, their_later: list[int],
+                         my_next: int) -> tuple[int, int] | None:
+    """
+    A reply (column, color) of the opponent, dropping **theirs**, that leaves them two winning columns in a color of
+    **their_later** (the colors their following turn may have), after we drop **mine** in **column**. A reply after
+    which we win at once with **my_next** doesn't count.
+    """
+    grid.drop(column, mine)
+    try:
+        for reply in grid.legal():
+            if grid.wins_at(reply, grid.height(reply), theirs):
+                continue  # an immediate win: MUST BLOCK and AVOID cover it
+            grid.drop(reply, theirs)
+            try:
+                if grid.winning_columns(my_next):
+                    continue
+                for color in their_later:
+                    if len(grid.winning_columns(color)) >= 2:
+                        return reply, color
+            finally:
+                grid.undo(reply)
+        return None
+    finally:
+        grid.undo(column)
 
 
 def analyse(state: dict, me: dict | None) -> list[str]:
@@ -120,11 +165,14 @@ def analyse(state: dict, me: dict | None) -> list[str]:
         return []
     grid = Grid(state["board"])
     other = next(p for p in state["players"] if p["id"] != me["id"])
+    # Colors of the coming turns: ours now, their reply, ours after that, then theirs (not drawn yet in dual colors)
     mine, theirs = state["current_color"], other.get("next_color") or other["colors"][0]
+    my_next = me.get("next_color") or mine
+    their_later = list(other["colors"])
     lines = []
     wins = grid.winning_columns(mine)
     if wins:
-        lines.append(f"WIN NOW: play column {wins[0]} (completes four {NAMES[mine]})")
+        return [f"WIN NOW: play column {wins[0]} (completes four {NAMES[mine]})"]
     blocks = grid.winning_columns(theirs)
     if blocks:
         lines.append(f"MUST BLOCK: the opponent wins next turn with {NAMES[theirs]} at column(s) {blocks}")
@@ -135,6 +183,28 @@ def analyse(state: dict, me: dict | None) -> list[str]:
             unsafe.append(c)
     if unsafe:
         lines.append(f"AVOID: playing column(s) {unsafe} lets the opponent win right above with {NAMES[theirs]}")
+    if blocks:
+        return lines
+
+    doubles = [c for c in grid.legal() if c not in unsafe and creates_double_threat(grid, c, mine, theirs, my_next)]
+    if doubles:
+        lines.append(f"DOUBLE THREAT: play column {doubles[0]}: it leaves you two winning columns for your next turn "
+                     f"({NAMES[my_next]}), and the opponent can block only one")
+        return lines
+
+    dangers = {c: found for c in grid.legal()
+               if c not in unsafe and (found := allows_double_threat(grid, c, mine, theirs, their_later, my_next))}
+    if dangers:
+        safe = [c for c in grid.legal() if c not in dangers and c not in unsafe]
+        column, (reply, color) = next(iter(dangers.items()))
+        chance = f" if they draw {NAMES[color]}" if len(their_later) > 1 else ""
+        example = f"e.g. after column {column}, a reply at column {reply} gives them two winning columns{chance}"
+        if safe:
+            lines.append(f"PREVENT A DOUBLE THREAT: play one of columns {safe}. Any other move lets the opponent set "
+                         f"up two threats at once, and you can block only one ({example})")
+        else:
+            lines.append(f"DOUBLE THREAT COMING: whatever you play, the opponent can set up two threats at once "
+                         f"({example}). Prefer the move that blocks their best line")
     return lines
 
 
@@ -177,7 +247,23 @@ def render(state: dict, seat: dict | None = None) -> str:
         result = "YOU WON" if me and winner["id"] == me["id"] else f"{winner['name']} won"
         how = " (opponent abandoned)" if state.get("abandoned_by_id") and state["abandoned_by_id"] != winner["id"] else ""
         out.append(f"GAME OVER: {result}{how}.")
+        line = describe_line(state)
+        if line:
+            out.append(line)
     return "\n".join(out)
+
+
+def describe_line(state: dict) -> str:
+    """The winning line in words, rows counted from the bottom, so nobody has to read it off the board."""
+    cells = sorted((c["column"], state["rows"] - c["row"]) for c in state.get("winning_cells") or [])
+    if len(cells) < 2:
+        return ""
+    (c0, r0), (c1, r1) = cells[0], cells[1]
+    kind = {(1, 0): "horizontal", (0, 1): "vertical", (1, 1): "diagonal, rising to the right",
+            (1, -1): "diagonal, falling to the right"}[(c1 - c0, r1 - r0)]
+    color = state["board"][state["rows"] - r0][c0]
+    where = ", ".join(f"column {c} row {r}" for c, r in cells)
+    return f"Winning line: four {NAMES.get(color, color)}, {kind}: {where} (rows counted from the bottom, from 1)."
 
 
 # Commands

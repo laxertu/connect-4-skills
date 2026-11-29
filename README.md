@@ -73,7 +73,7 @@ mkdir -p .gemini/skills && ln -s /path/to/connect-4-skills/connect4-player .gemi
 ## connect4-player
 
 `connect4-player/scripts/c4.py` is a standard-library command line client (Python 3.10+), usable by any agent: every
-command prints the board as text with exact tactical hints (win now, must block, columns to avoid). It plays against
+command prints the board as text with exact tactical hints, looking up to two moves ahead (win now, must block, double threats to make or prevent, columns to avoid). It plays against
 `$C4_URL`, `http://localhost:8000` by default (links shown to people use `$C4_PUBLIC_URL`), and keeps the player's seat in `$C4_STATE`
 (`~/.cache/connect4-skill/seat.json` by default). `python connect4-player/scripts/c4.py --help` lists the commands.
 
