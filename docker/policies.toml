@@ -1,0 +1,15 @@
+# Admin policy (/etc/gemini-cli/policies): it outranks Gemini CLI's defaults, which ask before activating a skill or
+# running a shell command, and deny both in headless (-p) runs. Here the agent may load skills and run Python, i.e. the
+# skills' scripts, without asking. Everything else keeps the default behavior. It all happens inside the container.
+
+[[rule]]
+toolName = "activate_skill"
+decision = "allow"
+priority = 100
+
+[[rule]]
+toolName = "run_shell_command"
+# No trailing space: Gemini CLI checks that the prefix is followed by a space itself
+commandPrefix = ["python", "python3"]
+decision = "allow"
+priority = 100
